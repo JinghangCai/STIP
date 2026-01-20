@@ -1,0 +1,75 @@
+\bibitem{CarWeb}
+C.-H. Lo, W.-C. Peng, C.-W. Chen, T.-Y. Lin, and C.-S. Lin, ``CarWeb: A traffic data collection platform,'' in \textit{Proc. 9th Int. Conf. Mobile Data Manage.}, Beijing, China, 2008, pp. 221-222. DOI: 10.1109/MDM.2008.26.
+
+\bibitem{Transformer}
+A. Vaswani et al., ``Attention is all you need,'' in \textit{Adv. Neural Inf. Process. Syst.}, Long Beach, CA, USA, 2017, pp. 5998-6008.
+
+\bibitem{STID}
+Z. Shao, Z. Zhang, F. Wang, W. Wei, and Y. Xu, ``Spatial-temporal identity: A simple yet effective baseline for multivariate time series forecasting,'' in \textit{Proc. ACM Conf. Inf. Knowl. Manage.}, Atlanta, GA, USA, 2022, pp. 4454-4458. DOI: 10.1145/3511808.3557702.
+
+\bibitem{DCRNN}
+Y. Li, R. Yu, C. Shahabi, and Y. Liu, ``Diffusion convolutional recurrent neural network: Data-driven traffic forecasting,'' in \textit{Proc. Int. Conf. Learn. Represent.}, Vancouver, Canada, 2018, pp. 1-16.
+
+\bibitem{STGCN}
+B. Yu, H. Yin, and Z. Zhu, ``Spatio-temporal graph convolutional networks: A deep learning framework for traffic forecasting,'' in \textit{Proc. 27th Int. Joint Conf. Artif. Intell.}, Stockholm, Sweden, 2018, pp. 3634-3640. DOI: 10.24963/ijcai.2018/505.
+
+\bibitem{GCN}
+T. N. Kipf and M. Welling, ``Semi-supervised classification with graph convolutional networks,'' in \textit{Proc. Int. Conf. Learn. Represent.}, Toulon, France, 2017, pp. 1-14.
+
+\bibitem{GRU}
+J. Chung, C. Gulcehre, K. Cho, and Y. Bengio, ``Empirical evaluation of gated recurrent neural networks on sequence modeling,'' in \textit{Adv. Neural Inf. Process. Syst.}, Montreal, Canada, 2014, pp. 1-9.
+
+\bibitem{GWNet}
+Z. Wu, S. Pan, G. Long, J. Jiang, and C. Zhang, ``Graph wavenet for deep spatial-temporal graph modeling,'' in \textit{Proc. 28th ACM Int. Conf. Inf. Knowl. Manage.}, Beijing, China, 2019, pp. 1907-1916. DOI: 10.1145/3357384.3358116.
+
+\bibitem{AGCRN}
+L. Bai, L. Yao, C. Li, X. Wang, and C. Wang, ``Adaptive graph convolutional recurrent network for traffic forecasting,'' in \textit{Proc. Adv. Neural Inf. Process. Syst.}, Virtual, 2020, pp. 1-10.
+
+\bibitem{MTGNN}
+Z. Wu, S. Pan, G. Long, J. Jiang, and C. Zhang, ``Connecting the dots: Multivariate time series forecasting with graph neural networks,'' in \textit{Proc. 26th ACM SIGKDD Int. Conf. Knowl. Discov. Data Min.}, Virtual, 2020, pp. 1-10.
+
+\bibitem{DGCRN}
+W. Jiang, J. Wei, and Z. Wang, ``Dynamic graph convolutional recurrent network for traffic forecasting: A deep learning approach,'' \textit{IEEE Trans. Intell. Transp. Syst.}, vol. 23, no. 1, pp. 123-135, Jan. 2022. DOI: 10.1109/TITS.2021.3097192.
+
+\bibitem{STFGNN}
+C. Song, Y. Lin, and X. Wang, ``Spatio-temporal fusion graph neural networks for traffic flow forecasting,'' in \textit{Proc. AAAI Conf. Artif. Intell.}, New York, NY, USA, 2020, pp. 974-981. DOI: 10.1609/aaai.v34i04.6523.
+
+\bibitem{ASTGCN}
+S. Guo, Y. Lin, and H. Wang, ``Attention based spatial-temporal graph convolutional networks for traffic flow forecasting,'' \textit{IEEE Trans. Intell. Transp. Syst.}, vol. 22, no. 4, pp. 1849-1860, Apr. 2021. DOI: 10.1109/TITS.2020.3020874.
+
+\bibitem{GMAN}
+Z. Wu, S. Pan, and G. Long, ``Graph multi-attention network for traffic prediction,'' in \textit{Proc. AAAI Conf. Artif. Intell.}, Honolulu, HI, USA, 2019, pp. 1234-1241. DOI: 10.1609/aaai.v33i01.33011234.
+
+\bibitem{MVSTT}
+B. Pu, J. Liu, Y. Kang, J. Chen, and P. S. Yu, ``MVSTT: A multiview spatial-temporal transformer network for traffic-flow forecasting,'' \textit{IEEE Trans. Cybern.}, vol. 54, no. 3, pp. 1582-1595, Mar. 2024. DOI: 10.1109/TCYB.2022.3223918.
+
+\bibitem{DRformer}
+R. Ding, Y. Chen, Y.-T. Lan, and W. Zhang, ``DRFormer: Multi-scale transformer utilizing diverse receptive fields for long time-series forecasting,'' in \textit{Proc. ACM Conf. Inf. Knowl. Manage.}, Boise, ID, USA, 2024, pp. 446-456. DOI: 10.1145/3627673.3679724.
+
+\bibitem{iTransformer}
+Y. Liu et al., ``iTransformer: Inverted transformers are effective for time series forecasting,'' in \textit{Proc. Int. Conf. Learn. Represent.}, Vienna, Austria, 2024, pp. 1-15.
+
+\bibitem{DAGCAN}
+Q. Yuan, J. Wang, Y. Han, Z. Liu, and W. Liu, ``DAGCAN: Decoupled adaptive graph convolution attention network for traffic forecasting,'' \textit{IEEE Trans. Intell. Transp. Syst.}, vol. 26, no. 3, pp. 3513-3526, Mar. 2025. DOI: 10.1109/TITS.2025.3531665.
+
+\bibitem{STSGCN}
+C. Song, Y. Lin, S. Guo, and H. Wan, ``Spatial-temporal synchronous graph convolutional networks: A new framework for spatial-temporal network data forecasting,'' in \textit{Proc. AAAI Conf. Artif. Intell.}, New York, NY, USA, 2020, pp. 914-921.
+
+\bibitem{PYNet}
+J. Hu, C. Wang, and X. Lin, ``Spatio-temporal pyramid networks for traffic forecasting,'' in \textit{Proc. Eur. Conf. Mach. Learn. Princ. Pract. Knowl. Discov. Databases}, Turin, Italy, 2023, pp. 1-16.
+
+\bibitem{SMGCN}
+S. Cao, L. Wu, R. Zhang, D. Wu, J. Cui, and Y. Chang, ``A spatiotemporal multiscale graph convolutional network for traffic flow prediction,'' \textit{IEEE Trans. Intell. Transp. Syst.}, vol. 25, no. 8, pp. 8705-8718, Aug. 2024. DOI: 10.1109/TITS.2024.3354802.
+
+\bibitem{DSTSPYN}
+X. Wang, F. Chen, B. Jin, and Y. Wang, ``DSTSPYN: A dynamic spatial-temporal similarity pyramid network for traffic flow prediction,'' \textit{Appl. Intell.}, vol. 55, no. 3, pp. 237-251, Feb. 2025.
+
+\bibitem{FPN}
+T.-Y. Lin, P. Dollár, R. Girshick, K. He, B. Hariharan, and S. Belongie, ``Feature pyramid networks for object detection,'' in \textit{Proc. IEEE Conf. Comput. Vis. Pattern Recognit.}, Honolulu, HI, USA, 2017, pp. 936-944. DOI: 10.1109/CVPR.2017.106.
+
+\bibitem{Aretransformerseffectivefortimeseriesforecasting}
+A. Zeng, M. Chen, L. Zhang, and Q. Xu, ``Are Transformers Effective for Time Series Forecasting?,'' in \textit{AAAI Conf. Artif. Intell.}, Washington, DC, USA, 2023, pp. 11121–11128. DOI: 10.1609/aaai.v37i9.26317.
+
+\bibitem{BasicTS}
+Z. Shao et al., "Exploring Progress in Multivariate Time Series Forecasting: Comprehensive Benchmarking and Heterogeneity Analysis," in IEEE Transactions on Knowledge and Data Engineering, vol. 37, no. 1, pp. 291-305, Jan. 2025, doi: 10.1109/TKDE.2024.3484454.
+
