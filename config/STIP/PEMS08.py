@@ -13,7 +13,7 @@ from my.util.my_tsf_runner import MyTimeSeriesForecastingRunner
 # Import scaler class
 from basicts.scaler import ZScoreScaler
 # Import dataset settings
-from basicts.utils import get_regular_settings, load_dataset_desc
+from basicts.utils import get_regular_settings, load_dataset_desc, load_adj
 
 # Import model architecture
 from my.model.STIP import STIP
@@ -32,8 +32,10 @@ RESCALE = regular_settings['RESCALE']  # Whether to rescale the data
 NULL_VAL = regular_settings['NULL_VAL']  # Null value in the data
 # Model architecture and parameters
 MODEL_ARCH = STIP
+adj_mx, _ = load_adj("datasets/" + DATA_NAME + "/adj_mx.pkl", "normlap")
+adj_mx = torch.Tensor(adj_mx[0])
 MODEL_PARAM = {
-    "node_num_list": [170],
+    "node_num_list": [170, 100],
     "layer_num": 4,
     "depth": 2,
     "is_residual": True,
@@ -46,13 +48,15 @@ MODEL_PARAM = {
     "window": INPUT_LEN,
     "horizon": OUTPUT_LEN,
     "num_features": desc['num_features'],
+    "gso": adj_mx,
+    "is_align_gap": True,
 }
 NUM_EPOCHS = 300
 
 ############################## General Configuration ##############################
 CFG = EasyDict()
 # General settings
-CFG.DESCRIPTION = 'STIP 011901'
+CFG.DESCRIPTION = 'STIP 072801'
 CFG.GPU_NUM = 1  # Number of GPUs to use (0 for CPU mode)
 # Runner
 CFG.RUNNER = MyTimeSeriesForecastingRunner

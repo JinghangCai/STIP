@@ -1,4 +1,5 @@
 from math import sqrt
+from typing import Optional
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -57,10 +58,11 @@ class HierarchicalClustering(nn.Module):
         cluster_ids = torch.as_tensor(cluster_ids_cp, device=device, dtype=torch.int)
         return cluster_ids
 
-    def forward(self, X):  # [N, d]
+    def forward(self, X, is_update=True):  # [N, d]
         if not self.training:
             return self.cluster_ids
-
+        if not is_update:
+            return self.cluster_ids
         device = X.device
         # 检查聚类数是否有效
         if self.num_clusters <= 0 or self.num_clusters > X.shape[0]:
@@ -273,50 +275,48 @@ class MLPConv2dSequential(nn.Module):
 
 class MLPSTransformer(nn.Module):
     def __init__(self,
-                 node_dim: int,
                  embed_dim: int,
                  history_embed_dim: int,
+                 attention_embed_dim: int,
+                 node_dim: int,
                  temp_dim_tid: int,
                  temp_dim_diw: int,
                  num_layer: int,
                  use_transformer: bool):
         super().__init__()
-        self.node_dim = node_dim
         self.embed_dim = embed_dim
         self.history_embed_dim = history_embed_dim
+        self.attention_embed_dim = attention_embed_dim
+        self.node_dim = node_dim
         self.temp_dim_tid = temp_dim_tid
         self.temp_dim_diw = temp_dim_diw
-        self.attention_dim = self.node_dim + self.embed_dim + self.history_embed_dim
-        self.temp_dim = self.temp_dim_tid + self.temp_dim_diw
-        self.input_dim = self.attention_dim + self.temp_dim
         self.num_layer = num_layer
         self.use_transformer = use_transformer
 
-        if self.use_transformer:
-            self.t_mlp = nn.Sequential(*[
-                MLPConv2dSequential(self.input_dim, self.num_layer),
-                nn.Conv2d(in_channels=self.input_dim, out_channels=self.temp_dim, kernel_size=(1, 1), bias=True)
-            ])
-            self.s_transformer = STransformer(t_in=self.attention_dim,
-                                              c_in=1, c_hid=64, n_heads=4, dropout=0.1, trm_layer=1)
-        else:
-            self.t_mlp = MLPConv2dSequential(self.input_dim, self.num_layer)
-            self.proj = nn.Linear(self.input_dim, self.input_dim)
+        self.SFT_dim = self.attention_embed_dim + self.node_dim
+        self.TFT_dim = self.embed_dim + self.history_embed_dim + self.node_dim + self.temp_dim_tid + self.temp_dim_diw
 
-    def forward(self, x):
-        x_t = self.t_mlp(x)
+        self.st_mlp = MLPConv2dSequential(self.TFT_dim, self.num_layer)
         if self.use_transformer:
-            x_s = self.s_transformer(x[:, :self.attention_dim, :, :])
-            x = torch.concat([x_s, x_t], dim=1)
-        else:
-            x = x_t
-            x = self.proj(x.permute(0, 3, 2, 1)).permute(0, 3, 2, 1)
-        return x
+            self.s_transformer = STransformer(
+                t_in=self.SFT_dim, c_in=1, c_hid=64, n_heads=4, dropout=0.1, trm_layer=1)
+
+    def forward(self, SFT, TFT):
+        """
+        SFT: [B, SFT_dim, N, 1]
+        TFT: [B, TFT_dim, N, 1]
+        """
+        SFT_out = None
+        TFT_out = self.st_mlp(TFT)
+        if self.use_transformer:
+            SFT_out = self.s_transformer(SFT)
+        return SFT_out, TFT_out
 
 
 class STIDformer(nn.Module):
     def __init__(self,
                  input_len: int,  # 12, 输入时间步数，T
+                 attention_input_len: int,  # 用于 Transformer 的输入的历史时间步
                  input_dim: int,  # 1, 输入时间序列维度
                  output_len: int,  # 12, 6, 3, 1, 输出时间步数
                  node_dim: int,  # 结点嵌入维度
@@ -334,10 +334,12 @@ class STIDformer(nn.Module):
                  ):
         super().__init__()
         self.input_len = input_len
+        self.attention_input_len = attention_input_len
         self.input_dim = input_dim
         self.output_len = output_len
         self.num_layer = num_layer
         self.node_dim = node_dim
+        self.attention_embed_dim = embed_dim
         self.history_embed_dim = history_embed_dim
         self.embed_dim = embed_dim
         self.temp_dim_tid = temp_dim_tid
@@ -348,7 +350,11 @@ class STIDformer(nn.Module):
         self.depth = depth
         self.is_residual = is_residual
         self.is_concat = is_concat
+
         self.is_history_embed = self.history_embed_dim > 0
+        self.SFT_dim = self.attention_embed_dim + self.node_dim
+        self.TFT_dim = self.history_embed_dim + self.embed_dim + self.node_dim + self.temp_dim_tid + self.temp_dim_diw
+        self.STFT_dim = (self.SFT_dim + self.TFT_dim) if self.use_transformer else self.TFT_dim
 
         self.time_in_day_emb = nn.Parameter(torch.empty(self.time_of_day_size, self.temp_dim_tid))  # [288, d]
         self.day_in_week_emb = nn.Parameter(torch.empty(self.day_of_week_size, self.temp_dim_diw))  # [7, d]
@@ -356,25 +362,23 @@ class STIDformer(nn.Module):
         nn.init.xavier_uniform_(self.time_in_day_emb)
         nn.init.xavier_uniform_(self.day_in_week_emb)
 
-        self.hidden_dim = self.history_embed_dim + self.embed_dim + self.node_dim + self.temp_dim_tid + self.temp_dim_diw
-
         self.time_series_emb_layer = TimeSeriesEmbedTLinear(input_len=self.input_len, embed_dim=self.embed_dim)
+        self.time_series_emb_for_attention_layer = TimeSeriesEmbedTLinear(
+            input_len=self.attention_input_len, embed_dim=self.attention_embed_dim)
         if self.is_history_embed:
             self.history_emb_layer = TimeSeriesEmbedTLinear(input_len=self.output_len, embed_dim=self.history_embed_dim)
 
-        encoder_list = [MLPSTransformer(node_dim=self.node_dim,
-                                        embed_dim=self.embed_dim,
-                                        history_embed_dim=self.history_embed_dim,
-                                        temp_dim_tid=self.temp_dim_tid,
-                                        temp_dim_diw=self.temp_dim_diw,
-                                        num_layer=self.num_layer,
-                                        use_transformer=self.use_transformer) for _ in range(depth)]
-        self.encoder = nn.ModuleList(encoder_list) if self.is_residual else nn.Sequential(*encoder_list)
-        if depth == 1: self.encoder = self.encoder[0]
+        self.encoder = nn.ModuleList([MLPSTransformer(embed_dim=self.embed_dim,
+                                                      history_embed_dim=self.history_embed_dim,
+                                                      attention_embed_dim=self.attention_embed_dim,
+                                                      node_dim=self.node_dim,
+                                                      temp_dim_tid=self.temp_dim_tid,
+                                                      temp_dim_diw=self.temp_dim_diw,
+                                                      num_layer=self.num_layer,
+                                                      use_transformer=self.use_transformer) for _ in range(depth)])
 
-        # regression
         self.regression_layer = nn.Conv2d(
-            in_channels=self.hidden_dim, out_channels=self.output_len, kernel_size=(1, 1), bias=True)
+            in_channels=self.STFT_dim, out_channels=self.output_len, kernel_size=(1, 1), bias=True)
 
     def embed_flow(self, input_data, yesterday, before_yesterday, history_day_num):
         """
@@ -426,38 +430,47 @@ class STIDformer(nn.Module):
             history_embed = None
         input_embed = self.time_series_emb_layer(
             input_data.transpose(1, 2).contiguous().view(batch_size, node_num, -1).transpose(1, 2).unsqueeze(-1))
-        return input_embed, history_embed
+        input_embed_for_attention = self.time_series_emb_for_attention_layer(
+            input_data[:, -self.attention_input_len:, :, :].transpose(1, 2).contiguous(). \
+                view(batch_size, node_num, -1).transpose(1, 2).unsqueeze(-1)) if self.use_transformer else None
+        return input_embed, history_embed, input_embed_for_attention
 
     def forward(self, input_data, yesterday, before_yesterday, history_day_num, node_emb, index):
         batch_size, _, num_nodes, _ = input_data.shape
         if self.is_concat:
             input_data = torch.concat([input_data, yesterday], dim=1)
-        input_embed, history_embed = self.embed_flow(input_data, yesterday, before_yesterday, history_day_num)
-        hidden = [input_embed]
-        if self.is_history_embed:
-            hidden.append(history_embed)
+        input_embed, history_embed, input_embed_for_attention = \
+            self.embed_flow(input_data, yesterday, before_yesterday, history_day_num)
         node_emb = node_emb.unsqueeze(0).expand(batch_size, -1, -1).transpose(1, 2).unsqueeze(-1)  # [B, d, N, 1]
-        hidden.append(node_emb)
-        if self.temp_dim_tid is not None and self.temp_dim_tid != 0:
-            time_in_day_index = index % self.time_of_day_size  # [B]
-            time_in_day_emb = self.time_in_day_emb[time_in_day_index]  # [B, d]
-            time_in_day_emb = time_in_day_emb[:, :, None, None].repeat(1, 1, num_nodes, 1)  # [B, d, N, 1]
-            hidden.append(time_in_day_emb)
-        if self.temp_dim_diw is not None and self.temp_dim_diw != 0:
-            day_in_week_index = (index // self.time_of_day_size) % self.day_of_week_size  # [B]
-            day_in_week_emb = self.day_in_week_emb[day_in_week_index]  # [B, d]
-            day_in_week_emb = day_in_week_emb[:, :, None, None].repeat(1, 1, num_nodes, 1)  # [B, d, N, 1]
-            hidden.append(day_in_week_emb)
-        hidden = torch.cat(hidden, dim=1)  # [B, 4d, N, 1]
-        if self.depth > 1 and self.is_residual:
-            ori = hidden
-            for d in range(self.depth - 1):
-                after = self.encoder[d](ori)
-                ori = ori + after
-            prediction = self.encoder[-1](ori)
+        time_in_day_index = index % self.time_of_day_size  # [B]
+        time_in_day_emb = self.time_in_day_emb[time_in_day_index]  # [B, d]
+        time_in_day_emb = time_in_day_emb[:, :, None, None].repeat(1, 1, num_nodes, 1)  # [B, d, N, 1]
+        day_in_week_index = (index // self.time_of_day_size) % self.day_of_week_size  # [B]
+        day_in_week_emb = self.day_in_week_emb[day_in_week_index]  # [B, d]
+        day_in_week_emb = day_in_week_emb[:, :, None, None].repeat(1, 1, num_nodes, 1)  # [B, d, N, 1]
+        SFT = torch.concat([input_embed_for_attention, node_emb], dim=1) if self.use_transformer else None
+        if self.is_history_embed:
+            TFT = torch.concat(
+                [history_embed, input_embed, node_emb, time_in_day_emb, day_in_week_emb], dim=1)
         else:
-            prediction = self.encoder(hidden)  # [B, 4d, N, 1]
-        prediction = self.regression_layer(prediction)  # [B, 12, N, 1]
+            TFT = torch.concat(
+                [input_embed, node_emb, time_in_day_emb, day_in_week_emb], dim=1)
+        for d in range(self.depth):
+            SFT_out, TFT_out = self.encoder[d](SFT, TFT)
+            if self.is_residual:
+                if self.use_transformer:
+                    SFT = SFT + SFT_out
+                TFT = TFT + TFT_out
+            else:
+                if self.use_transformer:
+                    SFT = SFT_out
+                TFT = TFT_out
+        if self.is_history_embed:
+            hidden = torch.concat([input_embed, history_embed, node_emb, time_in_day_emb, day_in_week_emb], dim=1)
+        else:
+            hidden = torch.concat([input_embed, node_emb, time_in_day_emb, day_in_week_emb], dim=1)
+        STFT = torch.concat([SFT, TFT], dim=1) if self.use_transformer else TFT
+        prediction = self.regression_layer(STFT)
 
         return hidden, prediction
 
@@ -472,27 +485,38 @@ class STIP(nn.Module):
         self.embedding_dim: int = args.get('embedding_dim', 32)
         self.window: int = args.get('window', 288)
         self.horizon: int = args.get('horizon', 12)
+        self.attention_input_len: int = args.get('attention_input_len', 12)
         self.num_features: int = args.get('num_features', 1)
         self.use_transformer: bool = args.get('use_transformer', True)
         self.is_gate: bool = args.get('is_gate', True)
         self.is_truncate: bool = args.get('is_truncate', True)
+        self.truncated_time_len: int = args.get('truncated_time_len', int(self.window // 2 ** (self.layer_num - 1)))
         self.is_look_back: bool = args.get('is_look_back', True)
         self.is_smooth: bool = args.get('is_smooth', True)
         self.time_of_day_size: int = args.get('time_of_day_size', 288)
         self.day_of_week_size: int = args.get('day_of_week_size', 7)
+        self.gso: Optional[torch.Tensor] = args.get('gso', None)
+        self.is_align_gap = args.get('is_align_gap', False)
         self.spatio_embedding_dim = self.embedding_dim
         self.tid_embedding_dim = self.embedding_dim
         self.diw_embedding_dim = self.embedding_dim
         self.time_series_embedding_dim = self.embedding_dim
-        self.truncated_time_len = self.window // 2 ** (self.layer_num - 1)
         if self.layer_num < len(self.node_num_list):
             self.node_num_list = self.node_num_list[:self.layer_num]
-        self.ES = nn.Parameter(torch.empty(self.node_num_list[0], self.spatio_embedding_dim))
+        ES = torch.empty(self.node_num_list[0], self.spatio_embedding_dim)
+        self.ES = nn.Parameter(ES)
+        nn.init.xavier_uniform_(self.ES)
+        self.is_cluster_update = True
+        if self.gso is not None:
+            eigenvalues, eigenvectors = torch.linalg.eigh(self.gso)
+            gso_embedding = eigenvectors[:, 1:1 + self.spatio_embedding_dim // 3]  # [N, d]
+            self.register_buffer('gso_embedding', gso_embedding)
         self.clustering_list = nn.ModuleList([
             HierarchicalClustering(self.node_num_list[i], self.node_num_list[i + 1], self.spatio_embedding_dim)
             for i in range(len(self.node_num_list) - 1)])
         self.STIDformer_list = nn.ModuleList([
             STIDformer(input_len=self.truncated_time_len + (self.horizon // 2 ** i if not self.is_look_back else 0),
+                       attention_input_len=self.attention_input_len,
                        input_dim=self.num_features,
                        output_len=self.horizon // 2 ** i,
                        node_dim=self.spatio_embedding_dim,
@@ -514,11 +538,16 @@ class STIP(nn.Module):
             self.fusion_gate = MLPConv2dSequential(self.fusion_E_dim, 3)
             self.fusion_out = nn.Conv2d(self.fusion_E_dim, self.layer_num, kernel_size=1)
             self.fusion_softmax = nn.Softmax(dim=1)
-
-        nn.init.xavier_uniform_(self.ES)
+        if self.is_align_gap:
+            self.align_gap_mlp = nn.ModuleList([nn.Sequential(
+                MLPConv2dSequential(2 * self.spatio_embedding_dim + self.horizon // 2 ** (i + 1), 3),
+                nn.ReLU(),
+                nn.Conv2d(in_channels=2 * self.spatio_embedding_dim + self.horizon // 2 ** (i + 1),
+                          out_channels=self.horizon // 2 ** (i + 1), kernel_size=(1, 1), bias=True))
+                for i in range(self.layer_num - 1)])
 
     def get_ST_downsampling(self, history_data, history_data_list):
-        E_S_list_avg = [self.ES]
+        E_S_list_avg = [torch.cat([self.ES, self.gso_embedding], dim=-1)] if self.gso is not None else [self.ES]
         X_S_list = [history_data]
         X_ST_list = [history_data]
         history_data_list_down_S = [history_data_list]
@@ -527,7 +556,7 @@ class STIP(nn.Module):
 
         for i in range(self.layer_num - 1):
             if i < len(self.node_num_list) - 1:
-                cluster_ids_i = self.clustering_list[i](E_S_list_avg[i])
+                cluster_ids_i = self.clustering_list[i](E_S_list_avg[i], is_update=self.is_cluster_update)
                 cluster_ids_list.append(cluster_ids_i)
                 E_S_list_avg.append(cluster_mean_embeddings(E_S_list_avg[-1], cluster_ids_i, self.node_num_list[i + 1]))
                 X_S_list.append(cluster_mean_traffic_flow(X_ST_list[-1], cluster_ids_i, self.node_num_list[i + 1]))
@@ -541,8 +570,9 @@ class STIP(nn.Module):
             history_data_list_down_ST.append(self.time_conv_downsample(history_data_list_down_S[-1]))
         X_truncate_list = [x[:, -self.truncated_time_len:, :, :] for x in X_ST_list] if self.is_truncate else X_ST_list
         X_back_list = [x[:, :self.horizon // 2 ** i, :, :] for i, x in enumerate(X_ST_list)]
+        E_S_list_avg_ = [e[:, :self.spatio_embedding_dim] for e in E_S_list_avg]
 
-        return E_S_list_avg, X_S_list, X_ST_list, cluster_ids_list, X_truncate_list, X_back_list, history_data_list_down_ST
+        return E_S_list_avg_, X_S_list, X_ST_list, cluster_ids_list, X_truncate_list, X_back_list, history_data_list_down_ST
 
     def get_multilayer_predict(self, X_list, yesterday_list, before_yesterday_list, history_day_num, E_S_list, index):
         hids, X_pred = zip(*[self.STIDformer_list[i](
@@ -550,15 +580,50 @@ class STIP(nn.Module):
             for i in range(self.layer_num)])
         return hids, X_pred
 
-    def get_ST_upsampling(self, cluster_ids_list, hids, X_pred):
+    def get_S_upsampling(self, cluster_ids_list, hids, X_pred):
         hids_up, X_pred_up = list(hids), list(X_pred)
-        for i, x in enumerate(X_pred_up[1:]):
-            X_pred_up[i + 1] = x.repeat_interleave(2 ** (i + 1) if i < 2 else self.horizon, dim=1)
         for i, x in enumerate(X_pred_up[1:]):
             cid = i if i < len(self.node_num_list) - 1 else len(self.node_num_list) - 2
             for j in reversed(range(cid + 1)):
                 X_pred_up[i + 1] = X_pred_up[i + 1][:, :, cluster_ids_list[j], :]
                 hids_up[i + 1] = hids_up[i + 1][:, :, cluster_ids_list[j], :]
+        return hids_up, X_pred_up
+
+    def get_T_upsampling(self, X_pred):
+        X_pred_up = list(X_pred)
+        for i, x in enumerate(X_pred_up[1:]):
+            X_pred_up[i + 1] = x.repeat_interleave(2 ** (i + 1) if i < 2 else self.horizon, dim=1)
+        return X_pred_up
+
+    def align_gap(self, hids_up, X_pred_up):
+        node_embeds = []  # 提取所有尺度的空间嵌入 [B, d, N, 1]
+        for h in hids_up:
+            node_embeds.append(
+                h[:, -(self.spatio_embedding_dim + self.tid_embedding_dim + self.diw_embedding_dim):
+                     -(self.tid_embedding_dim + self.diw_embedding_dim), :, :])
+        ref_embed = node_embeds[0]  # 参考节点嵌入 [B, d, N, 1]
+        for i in range(1, len(node_embeds)):
+            node_embed = node_embeds[i]  # 当前层节点嵌入 [B, d, N, 1]
+            node_flat = node_embed[0].squeeze(-1).permute(1, 0)  # [N, d]
+            ref_flat = ref_embed[0].squeeze(-1).permute(1, 0)  # [N, d]
+            dis = torch.norm(node_flat - ref_flat, dim=1)  # 计算每个节点与参考节点的距离 [N]
+            mask = dis > 1e-3  # [N]
+            if not mask.any(): continue  # 如果没有需要对齐的节点，直接跳过
+            idx = mask.nonzero(as_tuple=False).squeeze(-1)  # 获取需要对齐的节点索引 [M]
+            node_sel = node_embed[:, :, idx, :]  # [B, d, M, 1]
+            ref_sel = ref_embed[:, :, idx, :]  # [B, d, M, 1]
+            X_sel = X_pred_up[i][:, :, idx, :]  # [B, H, M, 1]
+            feat = torch.cat([node_sel, ref_sel, X_sel], dim=1)  # 拼接通道 → [B, 2*d + H, M, 1]
+            aligned_out = self.align_gap_mlp[i - 1](feat)  # MLP 计算（此处假设网络由 1x1 卷积组成，对每个空间位置独立） [K, H, 1, 1] → 调整形状
+            X_pred_up[i] = X_pred_up[i].clone()  # 写回到 X_pred_up[i] 的对应位置（保留梯度） 避免原始张量共享
+            X_pred_up[i][:, :, idx, :] = aligned_out
+        return X_pred_up
+
+    def get_ST_upsampling(self, cluster_ids_list, hids, X_pred):
+        hids_up, X_pred_up = self.get_S_upsampling(cluster_ids_list, hids, X_pred)
+        if len(self.node_num_list) > 1 and self.layer_num > 1 and self.is_align_gap:
+            X_pred_up = self.align_gap(hids_up, X_pred_up)
+        X_pred_up = self.get_T_upsampling(X_pred_up)
         return hids_up, X_pred_up
 
     def get_fusion(self, hids_up, X_pred_up):

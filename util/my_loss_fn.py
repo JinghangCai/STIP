@@ -20,7 +20,10 @@ def masked_mae_multilayer(prediction: torch.Tensor, multilayer_prediction: list,
     fn_list = [masked_rmse, masked_rmse, masked_mae, masked_mae]
     loss_multilayer_list = [weights_list[i] * fn_list[i](mp, target, null_val)
                             for i, mp in enumerate(multilayer_prediction)]
-    loss_multilayer = torch.stack(loss_multilayer_list).mean()
+    if len(loss_multilayer_list) > 0:
+        loss_multilayer = torch.stack(loss_multilayer_list).mean()
+    else:
+        loss_multilayer = 0
     return loss + 0.1 * loss_multilayer  # + 0.01 * kl_loss(embeddings)
 
 

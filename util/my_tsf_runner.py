@@ -1,4 +1,4 @@
-from typing import Dict
+from typing import Dict, Optional
 
 import torch
 from torch import nn
@@ -7,6 +7,11 @@ from torch import optim
 from basicts.runners.runner_zoo.simple_tsf_runner import SimpleTimeSeriesForecastingRunner
 import re
 import os
+import time
+from easytorch.utils import TimePredictor, get_local_rank
+from tqdm import tqdm
+import json
+from easytorch.utils import master_only
 
 
 def convert_dot_number_to_bracket(s):
@@ -22,6 +27,14 @@ class MyTimeSeriesForecastingRunner(SimpleTimeSeriesForecastingRunner):
     def __init__(self, cfg: Dict):
         super().__init__(cfg)
         self.cfg = cfg
+        self.cluster_epoches = self.cfg.get('CLUSTER_EPOCHES', 1)
+        self.test_metrics = cfg.get('METRICS', {}).get('TEST_FUNCS',
+                                                       cfg.get('METRICS', {}).get('FUNCS'))
+        self.is_stream_computing_metrics = False
+        for metric_name, metric_func in self.test_metrics.items():
+            if isinstance(metric_func, dict):
+                self.is_stream_computing_metrics = True
+                break
 
     # def save_embed(self, epoch):
     #     ckpt_dict = {
@@ -53,10 +66,21 @@ class MyTimeSeriesForecastingRunner(SimpleTimeSeriesForecastingRunner):
     #     os.makedirs(embed_dir, exist_ok=True)
     #     torch.save(ckpt_dict, ckpt_path)
 
+    def on_training_end(self, cfg: Dict, train_epoch: Optional[int] = None):
+        super().on_training_end(cfg, train_epoch)
+        torch.cuda.empty_cache()
+
+    def on_validating_end(self, train_epoch: Optional[int]):
+        super().on_validating_end(train_epoch)
+        torch.cuda.empty_cache()
+
+    def on_test_end(self) -> None:
+        super().on_test_end()
+        torch.cuda.empty_cache()
+
     def on_epoch_end(self, epoch: int) -> None:
         super().on_epoch_end(epoch)
-        # if isinstance(self.model, STFPformer):
-        #     self.save_embed(epoch)
+        torch.cuda.empty_cache()
 
     def build_optim(self, optim_cfg: Dict, model: nn.Module) -> optim.Optimizer:
         if isinstance(optim_cfg['TYPE'], type):
@@ -145,3 +169,145 @@ class MyTimeSeriesForecastingRunner(SimpleTimeSeriesForecastingRunner):
             for i, pred_i in enumerate(input_data['multilayer_prediction']):
                 input_data['multilayer_prediction'][i] = self.scaler.inverse_transform(pred_i)
         return input_data
+
+    def train(self, cfg: Dict) -> None:
+        """Train model.
+            The start point of training process.
+
+        Train process:
+        [init_training]
+        for in train_epoch
+            [on_epoch_start]
+            for in train iters
+                [train_iters]
+            [on_epoch_end] ------> Epoch Val: val every n epoch
+                                    [on_validating_start]
+                                    for in val iters
+                                        val iter
+                                    [on_validating_end]
+        [on_training_end]
+
+        Args:
+            cfg (Dict): config
+        """
+
+        self.init_training(cfg)
+
+        # train time predictor
+        train_time_predictor = TimePredictor(self.start_epoch, self.num_epochs)
+
+        epoch_index = 0
+        ES_grad_list = []
+        # training loop
+        for epoch_index in range(self.start_epoch, self.num_epochs):
+            epoch = epoch_index + 1
+            ES_grad_iter = []
+
+            # early stopping check
+            if self.check_early_stopping():
+                break
+
+            self.on_epoch_start(epoch)
+            epoch_start_time = time.time()
+            # start training
+            self.model.train()
+
+            # tqdm process bar
+            data_loader = tqdm(self.train_data_loader) if get_local_rank() == 0 \
+                else self.train_data_loader
+
+            # data loop
+            for iter_index, data in enumerate(data_loader):
+                loss = self.train_iters(epoch, iter_index, data)
+                if loss is not None:
+                    self.backward(loss)
+                    ES_grad_iter.append(torch.norm(self.model.ES.grad).item())
+            ES_grad_avg = sum(ES_grad_iter) / len(ES_grad_iter)
+            ES_grad_list.append(round(ES_grad_avg, 3))
+            # if ES_grad_avg < 0.5:
+            if epoch_index > self.cluster_epoches:
+                self.model.is_cluster_update = False
+            # update lr_scheduler
+            if self.scheduler is not None:
+                self.scheduler.step()
+
+            epoch_end_time = time.time()
+            # epoch time
+            self.update_epoch_meter('train/time', epoch_end_time - epoch_start_time)
+            self.on_epoch_end(epoch)
+
+            expected_end_time = train_time_predictor.get_expected_end_time(epoch)
+
+            # estimate training finish time
+            if epoch < self.num_epochs:
+                self.logger.info('The estimated training finish time is {}'.format(
+                    time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(expected_end_time))))
+
+        # log training finish time
+        self.logger.info('The training finished at {}'.format(
+            time.strftime('%Y-%m-%d %H:%M:%S', time.localtime())
+        ))
+
+        self.logger.info('ES_grad_list: ' + str(ES_grad_list))
+
+        self.on_training_end(cfg=cfg, train_epoch=epoch_index + 1)
+
+    @torch.no_grad()
+    @master_only
+    def test(self, train_epoch: Optional[int] = None, save_metrics: bool = False, save_results: bool = False):
+        if not self.is_stream_computing_metrics:
+            return super().test(train_epoch, save_metrics, save_results)
+        metrics_results = {}
+        stats = {}
+        for i in self.evaluation_horizons:
+            h_key = f'horizon_{i + 1}'
+            stats[h_key] = {}
+            for metric_name, metric_func_dict in self.test_metrics.items():
+                stats[h_key][f'{metric_name}_sum'] = 0.0
+                stats[h_key][f'{metric_name}_count'] = 0
+        stats['overall'] = {}
+        for metric_name, metric_func_dict in self.test_metrics.items():
+            stats['overall'][f'{metric_name}_sum'] = 0.0
+            stats['overall'][f'{metric_name}_count'] = 0
+        for data in tqdm(self.test_data_loader):
+            forward_return = self.forward(data, epoch=None, iter_num=None, train=False)
+            loss = self.metric_forward(self.loss, forward_return)
+            self.update_epoch_meter('test/loss', loss.item())
+            prediction_batch, target_batch, input_batch = \
+                forward_return['prediction'], forward_return['target'], forward_return['inputs']
+            for metric_name, metric_func_dict in self.test_metrics.items():
+                stats['overall'][f'{metric_name}_sum'], stats['overall'][f'{metric_name}_count'] = \
+                    metric_func_dict["update_func"](stats['overall'][f'{metric_name}_sum'],
+                                                    stats['overall'][f'{metric_name}_count'],
+                                                    prediction_batch, target_batch, null_val=self.null_val)
+            for i in self.evaluation_horizons:
+                h_key = f'horizon_{i + 1}'
+                metrics_results[h_key] = {}
+                prediction_batch_i = prediction_batch[:, i, :, :]
+                target_batch_i = target_batch[:, i, :, :]
+                for metric_name, metric_func_dict in self.test_metrics.items():
+                    stats[h_key][f'{metric_name}_sum'], stats[h_key][f'{metric_name}_count'] = \
+                        metric_func_dict["update_func"](stats[h_key][f'{metric_name}_sum'],
+                                                        stats[h_key][f'{metric_name}_count'],
+                                                        prediction_batch_i, target_batch_i, null_val=self.null_val)
+        metrics_results['overall'] = {}
+        for metric_name, metric_func_dict in self.test_metrics.items():
+            metric_item = metric_func_dict["compute_func"](stats['overall'][f'{metric_name}_sum'],
+                                                           stats['overall'][f'{metric_name}_count'])
+            metrics_results['overall'][metric_name] = metric_item
+            self.update_epoch_meter(f'test/{metric_name}', metric_item)
+        for i in self.evaluation_horizons:
+            h_key = f'horizon_{i + 1}'
+            metric_repr = ''
+            for metric_name, metric_func_dict in self.test_metrics.items():
+                metric_item = metric_func_dict["compute_func"](
+                    stats[h_key][f'{metric_name}_sum'], stats[h_key][f'{metric_name}_count'])
+                metrics_results[h_key][metric_name] = metric_item
+                metric_repr += f', Test {metric_name}: {metric_item:.4f}'
+                metrics_results[f'horizon_{i + 1}'][metric_name] = metric_item
+            self.logger.info(f'Evaluate best model on test data for horizon {i + 1}{metric_repr}')
+
+        if save_metrics:
+            # save metrics_results to self.ckpt_save_dir/test_metrics.json
+            with open(os.path.join(self.ckpt_save_dir, 'test_metrics.json'), 'w') as f:
+                json.dump(metrics_results, f, indent=4)

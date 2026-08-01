@@ -18,6 +18,8 @@ from basicts.utils import get_regular_settings, load_dataset_desc
 # Import model architecture
 from my.model.STIP import STIP
 from my.util.my_loss_fn import masked_mae_multilayer
+from my.util.my_serialization import my_load_adj
+from my.util.my_metrics import stream_masked_mae, stream_masked_mape, stream_masked_rmse
 
 ############################## Hot Parameters ##############################
 # Dataset & Metrics configuration
@@ -32,8 +34,10 @@ RESCALE = regular_settings['RESCALE']  # Whether to rescale the data
 NULL_VAL = regular_settings['NULL_VAL']  # Null value in the data
 # Model architecture and parameters
 MODEL_ARCH = STIP
+adj_mx, _ = my_load_adj("datasets/" + DATA_NAME + "/adj_mx.pkl", "normlap")
+adj_mx = torch.Tensor(adj_mx[0])
 MODEL_PARAM = {
-    "node_num_list": [307],
+    "node_num_list": [307, 250],
     "layer_num": 4,
     "depth": 1,
     "is_residual": True,
@@ -46,13 +50,16 @@ MODEL_PARAM = {
     "window": INPUT_LEN,
     "horizon": OUTPUT_LEN,
     "num_features": desc['num_features'],
+    # "gso": adj_mx,
+    # "is_align_gap": True,
 }
 NUM_EPOCHS = 300
 
 ############################## General Configuration ##############################
 CFG = EasyDict()
 # General settings
-CFG.DESCRIPTION = 'STIP 011701'
+CFG.DESCRIPTION = 'STIP 073002'
+CFG.CLUSTER_EPOCHES = 3
 CFG.GPU_NUM = 1  # Number of GPUs to use (0 for CPU mode)
 # Runner
 CFG.RUNNER = MyTimeSeriesForecastingRunner
@@ -98,6 +105,11 @@ CFG.METRICS.FUNCS = EasyDict({
     'MAE': masked_mae,
     'MAPE': masked_mape,
     'RMSE': masked_rmse,
+})
+CFG.METRICS.TEST_FUNCS = EasyDict({
+    'MAE': stream_masked_mae,
+    'MAPE': stream_masked_mape,
+    'RMSE': stream_masked_rmse,
 })
 CFG.METRICS.TARGET = 'MAE'
 CFG.METRICS.NULL_VAL = NULL_VAL
