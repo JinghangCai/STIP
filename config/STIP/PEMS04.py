@@ -11,15 +11,17 @@ from basicts.metrics import masked_mae, masked_mape, masked_rmse
 from my.util.my_tsf_runner import MyTimeSeriesForecastingRunner
 
 # Import scaler class
+# from my.scaler import ZScoreScalerMultiChannels
 from basicts.scaler import ZScoreScaler
 # Import dataset settings
 from basicts.utils import get_regular_settings, load_dataset_desc
 
 # Import model architecture
 from my.model.STIP import STIP
-from my.util.my_loss_fn import masked_mae_multilayer
+from my.util.my_loss_fn import masked_mae_multilayer, get_masked_mae_multilayer_loss_func
 from my.util.my_serialization import my_load_adj
-from my.util.my_metrics import stream_masked_mae, stream_masked_mape, stream_masked_rmse
+from my.util.my_metrics import (stream_masked_mae, stream_masked_mape, stream_masked_rmse, select,
+                                select_stream_masked_mae, select_stream_masked_mape, select_stream_masked_rmse)
 
 ############################## Hot Parameters ##############################
 # Dataset & Metrics configuration
@@ -36,8 +38,11 @@ NULL_VAL = regular_settings['NULL_VAL']  # Null value in the data
 MODEL_ARCH = STIP
 adj_mx, _ = my_load_adj("datasets/" + DATA_NAME + "/adj_mx.pkl", "normlap")
 adj_mx = torch.Tensor(adj_mx[0])
+FORWARD_FEATURES = [0]
+TARGET_FEATURES = [0]
+weights_list = (1, 1, 0, 0)
 MODEL_PARAM = {
-    "node_num_list": [307, 250],
+    "node_num_list": [307],
     "layer_num": 4,
     "depth": 1,
     "is_residual": True,
@@ -49,17 +54,23 @@ MODEL_PARAM = {
     "embedding_dim": 32,
     "window": INPUT_LEN,
     "horizon": OUTPUT_LEN,
+    "forward_features": FORWARD_FEATURES,
+    "target_features": TARGET_FEATURES,
     "num_features": desc['num_features'],
     # "gso": adj_mx,
+    # "use_physics": True,
     # "is_align_gap": True,
+    # 'is_distance_constraint': True,
+    # 'is_node_generalization': True,
+    # 'selected_generalize_nodes': list(range(0, 307, 6))
 }
 NUM_EPOCHS = 300
 
 ############################## General Configuration ##############################
 CFG = EasyDict()
 # General settings
-CFG.DESCRIPTION = 'STIP 073002'
-CFG.CLUSTER_EPOCHES = 3
+CFG.DESCRIPTION = 'STIP 080905'
+CFG.CLUSTER_EPOCHES = 20
 CFG.GPU_NUM = 1  # Number of GPUs to use (0 for CPU mode)
 # Runner
 CFG.RUNNER = MyTimeSeriesForecastingRunner
@@ -86,6 +97,8 @@ CFG.SCALER.PARAM = EasyDict({
     'train_ratio': TRAIN_VAL_TEST_RATIO[0],
     'norm_each_channel': NORM_EACH_CHANNEL,
     'rescale': RESCALE,
+    # "forward_features": FORWARD_FEATURES,
+    # 'target_features': TARGET_FEATURES
 })
 
 ############################## Model Configuration ##############################
@@ -94,8 +107,8 @@ CFG.MODEL = EasyDict()
 CFG.MODEL.NAME = MODEL_ARCH.__name__
 CFG.MODEL.ARCH = MODEL_ARCH
 CFG.MODEL.PARAM = MODEL_PARAM
-CFG.MODEL.FORWARD_FEATURES = [0]
-CFG.MODEL.TARGET_FEATURES = [0]
+CFG.MODEL.FORWARD_FEATURES = FORWARD_FEATURES
+CFG.MODEL.TARGET_FEATURES = TARGET_FEATURES
 
 ############################## Metrics Configuration ##############################
 
@@ -106,11 +119,21 @@ CFG.METRICS.FUNCS = EasyDict({
     'MAPE': masked_mape,
     'RMSE': masked_rmse,
 })
+# CFG.METRICS.FUNCS = EasyDict({
+#     'MAE': select(masked_mae),
+#     'MAPE': select(masked_mape),
+#     'RMSE': select(masked_rmse),
+# })
 CFG.METRICS.TEST_FUNCS = EasyDict({
     'MAE': stream_masked_mae,
     'MAPE': stream_masked_mape,
     'RMSE': stream_masked_rmse,
 })
+# CFG.METRICS.TEST_FUNCS = EasyDict({
+#     'MAE': select_stream_masked_mae,
+#     'MAPE': select_stream_masked_mape,
+#     'RMSE': select_stream_masked_rmse,
+# })
 CFG.METRICS.TARGET = 'MAE'
 CFG.METRICS.NULL_VAL = NULL_VAL
 
@@ -122,7 +145,8 @@ CFG.TRAIN.CKPT_SAVE_DIR = os.path.join(
     MODEL_ARCH.__name__,
     '_'.join([DATA_NAME, str(CFG.TRAIN.NUM_EPOCHS), str(INPUT_LEN), str(OUTPUT_LEN)])
 )
-CFG.TRAIN.LOSS = [masked_mae, masked_mae_multilayer][1]
+CFG.TRAIN.LOSS_WEIGHTS = weights_list
+CFG.TRAIN.LOSS = get_masked_mae_multilayer_loss_func(weights_list)  # (1, 1, 0, 0)
 # Optimizer settings
 CFG.TRAIN.OPTIM = EasyDict()
 CFG.TRAIN.OPTIM.TYPE = 'Adam'

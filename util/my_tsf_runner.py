@@ -151,12 +151,15 @@ class MyTimeSeriesForecastingRunner(SimpleTimeSeriesForecastingRunner):
                                      epoch=epoch,
                                      train=train)
 
+        if self.model.is_node_generalization and train:
+            future_data = future_data[:, :, self.model.selected_training_nodes, :]
         model_return = {
             'prediction': pred,
             'multilayer_prediction': X_pred_up,
             "embeddings": self.model.ES,
             'inputs': self.select_target_features(history_data),
             'target': self.select_target_features(future_data),
+            'selected_training_nodes': self.model.selected_training_nodes if self.model.is_node_generalization else []
         }
 
         model_return = self.postprocessing(model_return)
@@ -225,6 +228,8 @@ class MyTimeSeriesForecastingRunner(SimpleTimeSeriesForecastingRunner):
             ES_grad_avg = sum(ES_grad_iter) / len(ES_grad_iter)
             ES_grad_list.append(round(ES_grad_avg, 3))
             # if ES_grad_avg < 0.5:
+            if epoch_index > self.cluster_epoches // 2:
+                self.model.is_distance_constraint = False
             if epoch_index > self.cluster_epoches:
                 self.model.is_cluster_update = False
             # update lr_scheduler
@@ -311,3 +316,39 @@ class MyTimeSeriesForecastingRunner(SimpleTimeSeriesForecastingRunner):
             # save metrics_results to self.ckpt_save_dir/test_metrics.json
             with open(os.path.join(self.ckpt_save_dir, 'test_metrics.json'), 'w') as f:
                 json.dump(metrics_results, f, indent=4)
+
+    @torch.no_grad()
+    def test_generalization_nodes(self, generalization_nodes):
+        self.model.eval()
+        prediction, target, inputs = [], [], []
+
+        for data in tqdm(self.test_data_loader):
+            forward_return = self.forward(data, epoch=None, iter_num=None, train=False)
+            prediction.append(forward_return['prediction'])
+            target.append(forward_return['target'])
+            inputs.append(forward_return['inputs'])
+
+        prediction = torch.cat(prediction, dim=0)
+        target = torch.cat(target, dim=0)
+        inputs = torch.cat(inputs, dim=0)
+
+        returns_all = {'prediction': prediction, 'target': target, 'inputs': inputs}
+
+        metrics_results = {}
+        for i in self.evaluation_horizons:
+            pred = returns_all['prediction'][:, i, generalization_nodes, :]
+            real = returns_all['target'][:, i, generalization_nodes, :]
+
+            metrics_results[f'horizon_{i + 1}'] = {}
+            for metric_name, metric_func in self.metrics.items():
+                metric_item = self.metric_forward(metric_func, {'prediction': pred, 'target': real})
+                metrics_results[f'horizon_{i + 1}'][metric_name] = metric_item.item()
+
+        metrics_results['overall'] = {}
+        for metric_name, metric_func in self.metrics.items():
+            metric_item = self.metric_forward(metric_func, {'prediction': prediction[:, :, generalization_nodes, :],
+                                                            'target': target[:, :, generalization_nodes, :],
+                                                            'inputs': inputs})
+            metrics_results['overall'][metric_name] = metric_item.item()
+
+        return metrics_results

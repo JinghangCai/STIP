@@ -37,11 +37,11 @@ NULL_VAL = regular_settings['NULL_VAL']  # Null value in the data
 # adj_mx = torch.Tensor(adj_mx[0])
 MODEL_ARCH = STIP
 MODEL_PARAM = {
-    "node_num_list": [2352, 2000],# 1500, 1000],
+    "node_num_list": [2352, 2000, 1500, 1000],
     "layer_num": 4,
     "depth": 2,
     "is_residual": True,
-    "use_transformer": False,
+    "use_transformer": [False, False, False, True],
     "is_gate": True,
     "is_truncate": True,
     "is_smooth": False,

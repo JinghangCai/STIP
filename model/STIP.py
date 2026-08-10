@@ -150,19 +150,19 @@ class ProgressiveSmoothing(nn.Module):
 
 
 class TimeSeriesEmbedTLinear(nn.Module):
-    def __init__(self, input_len: int = 36, embed_dim: int = 32):
+    def __init__(self, d_i: int, d_o: int):
         super().__init__()
-        self.input_len = input_len
-        self.embed_dim = embed_dim
-        self.t_linear = nn.Linear(input_len, embed_dim)
+        self.input_len = d_i
+        self.embed_dim = d_o
+        self.t_linear = nn.Linear(d_i, d_o)
 
-    def forward(self, x) -> torch.Tensor:  # [B, T, N, C] -> [B, d, N, 1]
-        x = x.squeeze(-1)  # [B, T, N]
-        x = x.permute(0, 2, 1)  # [B, N, T]
-        x = self.t_linear(x)  # [B, N, d]
-        x = x.permute(0, 2, 1)  # [B, d, N]
-        x = x.unsqueeze(-1)  # [B, d, N, 1]
-        return x  # [B, d, N, 1]
+    def forward(self, x) -> torch.Tensor:  # [B, d_i, N, 1] -> [B, d_o, N, 1]
+        x = x.squeeze(-1)  # [B, d_i, N]
+        x = x.permute(0, 2, 1)  # [B, N, d_i]
+        x = self.t_linear(x)  # [B, N, d_o]
+        x = x.permute(0, 2, 1)  # [B, d_o, N]
+        x = x.unsqueeze(-1)  # [B, d_o, N, 1]
+        return x  # [B, d_o, N, 1]
 
 
 def full_attention(queries, keys, values, dropout_p):
@@ -329,6 +329,8 @@ class STIDformer(nn.Module):
                  day_of_week_size: int = 7,  # 一周的时间步数
                  num_layer: int = 3,  # 隐藏层数
                  depth: int = 2,
+                 forward_features: Optional[list[int]] = None,
+                 target_features: Optional[list[int]] = None,
                  is_residual: bool = False,
                  is_concat: bool = False,
                  ):
@@ -348,6 +350,8 @@ class STIDformer(nn.Module):
         self.time_of_day_size = time_of_day_size
         self.day_of_week_size = day_of_week_size
         self.depth = depth
+        self.forward_features = forward_features if forward_features is not None else [0]
+        self.target_features = target_features if target_features is not None else [0]
         self.is_residual = is_residual
         self.is_concat = is_concat
 
@@ -361,12 +365,11 @@ class STIDformer(nn.Module):
 
         nn.init.xavier_uniform_(self.time_in_day_emb)
         nn.init.xavier_uniform_(self.day_in_week_emb)
-
-        self.time_series_emb_layer = TimeSeriesEmbedTLinear(input_len=self.input_len, embed_dim=self.embed_dim)
-        self.time_series_emb_for_attention_layer = TimeSeriesEmbedTLinear(
-            input_len=self.attention_input_len, embed_dim=self.attention_embed_dim)
+        self.time_series_emb_layer = TimeSeriesEmbedTLinear(self.input_len * len(self.forward_features), self.embed_dim)
+        self.time_series_emb_for_attention_layer = \
+            TimeSeriesEmbedTLinear(self.attention_input_len * len(self.forward_features), self.attention_embed_dim)
         if self.is_history_embed:
-            self.history_emb_layer = TimeSeriesEmbedTLinear(input_len=self.output_len, embed_dim=self.history_embed_dim)
+            self.history_emb_layer = TimeSeriesEmbedTLinear(self.output_len, self.history_embed_dim)
 
         self.encoder = nn.ModuleList([MLPSTransformer(embed_dim=self.embed_dim,
                                                       history_embed_dim=self.history_embed_dim,
@@ -378,7 +381,8 @@ class STIDformer(nn.Module):
                                                       use_transformer=self.use_transformer) for _ in range(depth)])
 
         self.regression_layer = nn.Conv2d(
-            in_channels=self.STFT_dim, out_channels=self.output_len, kernel_size=(1, 1), bias=True)
+            in_channels=self.STFT_dim, out_channels=self.output_len * len(self.target_features), kernel_size=(1, 1),
+            bias=True)
 
     def embed_flow(self, input_data, yesterday, before_yesterday, history_day_num):
         """
@@ -397,22 +401,22 @@ class STIDformer(nn.Module):
         if self.is_history_embed:
             max_days = 7
             kv = before_yesterday.unsqueeze(1).reshape(batch_size, max_days, -1, node_num, input_dim)
-            query = input_data[:, -self.output_len:, :, :]  # [B, 12/6/3/1, N, 1]
-            key = kv[:, :, :self.output_len, :, :]  # [B, 7, 12/6/3/1, N, 1]
-            value = kv[:, :, -self.output_len:, :, :]  # [B, 7, 12/6/3/1, N, 1]
+            query = input_data[:, -self.output_len:, :, :1]  # [B, 12/6/3/1, N, 1]
+            key = kv[:, :, :self.output_len, :, :1]  # [B, 7, 12/6/3/1, N, 1]
+            value = kv[:, :, -self.output_len:, :, :1]  # [B, 7, 12/6/3/1, N, 1]
             # 用 yesterday 填补缺失的 value
             zero_mask = history_day_num == 0
             if zero_mask.any():
                 value_zero_mask = value[zero_mask].clone()
-                value_zero_mask[:, 0, :, :, :] = yesterday[zero_mask]
+                value_zero_mask[:, 0, :, :, :] = yesterday[..., :1][zero_mask]
                 value[zero_mask] = value_zero_mask
                 history_day_num = history_day_num.clone()
                 history_day_num[zero_mask] = 1
             query = self.history_emb_layer(query)  # [B, d, N, 1]
-            key = self.history_emb_layer(key.reshape(-1, self.output_len, node_num, input_dim)).reshape(
-                batch_size, max_days, -1, node_num, input_dim)  # [B, 7, d, N, 1]
-            value = self.history_emb_layer(value.reshape(-1, self.output_len, node_num, input_dim)).reshape(
-                batch_size, max_days, -1, node_num, input_dim)  # [B, 7, d, N, 1]
+            key = self.history_emb_layer(key.reshape(-1, self.output_len, node_num, 1)).reshape(
+                batch_size, max_days, -1, node_num, 1)  # [B, 7, d, N, 1]
+            value = self.history_emb_layer(value.reshape(-1, self.output_len, node_num, 1)).reshape(
+                batch_size, max_days, -1, node_num, 1)  # [B, 7, d, N, 1]
             query_adj = query.permute(0, 2, 1, 3).contiguous().squeeze(-1)  # [B, N, d]
             key_adj = key.permute(0, 3, 1, 2, 4).contiguous().squeeze(-1)  # [B, N, 7, d]
             value_adj = value.permute(0, 3, 1, 2, 4).contiguous().squeeze(-1)  # [B, N, 7, d]
@@ -450,11 +454,9 @@ class STIDformer(nn.Module):
         day_in_week_emb = day_in_week_emb[:, :, None, None].repeat(1, 1, num_nodes, 1)  # [B, d, N, 1]
         SFT = torch.concat([input_embed_for_attention, node_emb], dim=1) if self.use_transformer else None
         if self.is_history_embed:
-            TFT = torch.concat(
-                [history_embed, input_embed, node_emb, time_in_day_emb, day_in_week_emb], dim=1)
+            TFT = torch.concat([history_embed, input_embed, node_emb, time_in_day_emb, day_in_week_emb], dim=1)
         else:
-            TFT = torch.concat(
-                [input_embed, node_emb, time_in_day_emb, day_in_week_emb], dim=1)
+            TFT = torch.concat([input_embed, node_emb, time_in_day_emb, day_in_week_emb], dim=1)
         for d in range(self.depth):
             SFT_out, TFT_out = self.encoder[d](SFT, TFT)
             if self.is_residual:
@@ -471,8 +473,62 @@ class STIDformer(nn.Module):
             hidden = torch.concat([input_embed, node_emb, time_in_day_emb, day_in_week_emb], dim=1)
         STFT = torch.concat([SFT, TFT], dim=1) if self.use_transformer else TFT
         prediction = self.regression_layer(STFT)
+        C = len(self.target_features)
+        B, T_times_C, N, _ = prediction.shape
+        T = T_times_C // C
+        prediction = prediction.squeeze(-1).reshape(B, T, C, N).permute(0, 1, 3, 2)
 
         return hidden, prediction
+
+
+class PhysicsFeatureInjector(nn.Module):
+    def __init__(self, num_features: int, hidden_dim: int = 32):
+        super().__init__()
+        # 输入通道：原始特征数 (通常是3) + 3个物理差分 = 6
+        in_channels = num_features + 3
+
+        # 1x1 卷积做特征投影（相当于对每个节点、每个时间步独立做 MLP）
+        self.proj = nn.Sequential(
+            nn.Conv2d(in_channels=in_channels, out_channels=hidden_dim, kernel_size=1),
+            nn.ReLU(),
+            nn.Conv2d(in_channels=hidden_dim, out_channels=num_features, kernel_size=1)
+        )
+
+    def forward(self, history_data: torch.Tensor, nearest_idx: torch.Tensor):
+        """
+        Args:
+            history_data: [B, T, N, C]
+            nearest_idx: [N] 每个节点对应的最近邻节点索引 (从 gso 算出)
+        Returns:
+            projected_data: [B, T, N, C]
+        """
+        B, T, N, C = history_data.shape
+
+        # 1. 提取流量 (Q) 和速度 (V)，假设索引 0=Q, 1=V（请根据你的数据调整）
+        Q = history_data[:, :, :, 0]  # [B, T, N]
+        V = history_data[:, :, :, 2]  # [B, T, N]
+
+        # 2. 时间差分 (∂Q/∂t, ∂V/∂t) —— 开头补 0 保持长度一致
+        dQ_dt = torch.diff(Q, dim=1, prepend=Q[:, :1, :])  # [B, T, N]
+        dV_dt = torch.diff(V, dim=1, prepend=V[:, :1, :])  # [B, T, N]
+
+        # 3. 空间差分 (∂Q/∂x) —— 直接用最近邻索引取数，省略除以距离 x
+        # 根据论文，因为数据会做标准化，省略除以 x 不影响模型学习
+        Q_nearest = Q[:, :, nearest_idx]  # [B, T, N] （索引取值）
+        dQ_dx = Q - Q_nearest  # [B, T, N]
+
+        # 4. 拼接物理特征
+        phys_features = torch.stack([dQ_dt, dV_dt, dQ_dx], dim=-1)  # [B, T, N, 3]
+
+        # 5. 原始特征 + 物理特征 -> 投影回原始维度
+        combined = torch.cat([history_data, phys_features], dim=-1)  # [B, T, N, C+3]
+
+        # Conv2d 需要 [B, C, T, N] 格式
+        combined = combined.permute(0, 3, 1, 2)  # [B, C+3, T, N]
+        projected = self.proj(combined)  # [B, C, T, N]
+        projected = projected.permute(0, 2, 3, 1)  # [B, T, N, C]
+
+        return projected
 
 
 class STIP(nn.Module):
@@ -487,7 +543,11 @@ class STIP(nn.Module):
         self.horizon: int = args.get('horizon', 12)
         self.attention_input_len: int = args.get('attention_input_len', 12)
         self.num_features: int = args.get('num_features', 1)
-        self.use_transformer: bool = args.get('use_transformer', True)
+        self.use_transformer = args.get('use_transformer', [True] * self.layer_num)
+        if self.use_transformer is True:
+            self.use_transformer = [True] * self.layer_num
+        elif self.use_transformer is False:
+            self.use_transformer = [False] * self.layer_num
         self.is_gate: bool = args.get('is_gate', True)
         self.is_truncate: bool = args.get('is_truncate', True)
         self.truncated_time_len: int = args.get('truncated_time_len', int(self.window // 2 ** (self.layer_num - 1)))
@@ -496,7 +556,31 @@ class STIP(nn.Module):
         self.time_of_day_size: int = args.get('time_of_day_size', 288)
         self.day_of_week_size: int = args.get('day_of_week_size', 7)
         self.gso: Optional[torch.Tensor] = args.get('gso', None)
+        self.forward_features = args.get('forward_features', [0])
+        self.target_features = args.get('target_features', [0])
+        self.use_physics = args.get('use_physics', False)
+        self.is_distance_constraint = args.get('is_distance_constraint', False) and self.gso is not None
+        self.is_spatial_embedding_cluster = args.get('is_spatial_embedding_cluster', True)
         self.is_align_gap = args.get('is_align_gap', False)
+        self.is_node_generalization = args.get('is_node_generalization', False)
+        if self.is_node_generalization:
+            self.selected_generalize_nodes = args.get('selected_generalize_nodes', [])
+            self.selected_training_nodes = sorted(
+                set(range(self.node_num_list[0])) - set(self.selected_generalize_nodes))
+            self.node_num_list = [len(self.selected_training_nodes)]
+        if self.use_physics and self.gso is not None:
+            # 注意：self.gso 此时已经是经过高斯核计算后的相似度矩阵 [N, N]
+            # 值越大表示距离越近（因为 exp(-dist^2)）
+            with torch.no_grad():
+                # 1. 复制一份，避免修改原始 gso
+                gso_temp = self.gso.detach().clone()
+                # 2. 将对角线（自连接）设为负无穷，防止节点选到自己
+                gso_temp.fill_diagonal_(float('-inf'))
+                # 3. 按行取最大值索引，即为每个节点的最近邻
+                nearest_idx = torch.argmax(gso_temp, dim=1)  # shape: [N]
+                # 4. 注册为 buffer（不参与梯度计算，但会随模型保存和移动）
+                self.register_buffer('nearest_idx', nearest_idx)
+            self.physics_feature_injector = PhysicsFeatureInjector(len(self.forward_features), self.embedding_dim)
         self.spatio_embedding_dim = self.embedding_dim
         self.tid_embedding_dim = self.embedding_dim
         self.diw_embedding_dim = self.embedding_dim
@@ -524,8 +608,10 @@ class STIP(nn.Module):
                        history_embed_dim=self.horizon // 2 ** i if i < 2 and self.is_look_back else 0,
                        temp_dim_tid=self.tid_embedding_dim,
                        temp_dim_diw=self.diw_embedding_dim,
-                       use_transformer=self.use_transformer,
+                       use_transformer=self.use_transformer[i],
                        depth=self.depth,
+                       forward_features=self.forward_features,
+                       target_features=self.target_features,
                        is_residual=self.is_residual,
                        is_concat=not self.is_look_back)
             for i in range(self.layer_num)])
@@ -547,7 +633,16 @@ class STIP(nn.Module):
                 for i in range(self.layer_num - 1)])
 
     def get_ST_downsampling(self, history_data, history_data_list):
-        E_S_list_avg = [torch.cat([self.ES, self.gso_embedding], dim=-1)] if self.gso is not None else [self.ES]
+        if self.gso is not None:
+            gso_embedding = self.gso_embedding
+            if self.is_node_generalization and self.training:
+                gso_embedding = gso_embedding[self.selected_training_nodes, :]
+        if self.is_distance_constraint and self.is_spatial_embedding_cluster:
+            E_S_list_avg = [torch.cat([self.ES, gso_embedding], dim=-1)]
+        elif not self.is_distance_constraint and self.is_spatial_embedding_cluster:
+            E_S_list_avg = [self.ES]
+        elif self.is_distance_constraint and not self.is_spatial_embedding_cluster:
+            E_S_list_avg = [gso_embedding]
         X_S_list = [history_data]
         X_ST_list = [history_data]
         history_data_list_down_S = [history_data_list]
@@ -635,16 +730,73 @@ class STIP(nn.Module):
             E = self.fusion_gate(E)
             W = self.fusion_out(E)  # [B, l, N, 1]
             W = self.fusion_softmax(W).permute(0, 3, 2, 1)  # [B, 1, N, l]
-            X = torch.cat(X_pred_up, dim=-1) * W  # [B, T, N, l]
-            X = torch.sum(X, dim=-1, keepdim=True)  # [B, T, N, 1]
-            W, pred = W.squeeze(1), X  # [B, N, l], [B, T, N, 1]
+            X = torch.cat(X_pred_up, dim=-1)  # [B, T, N, C*l]
+            C = len(self.target_features)  # 通道数
+            l = X.shape[-1] // C  # 每个通道的特征长度
+            B, T, N, Cl = X.shape
+            X = X.view(B, T, N, C, l)  # [B, T, N, C, l]
+            X = X.permute(0, 3, 1, 2, 4)  # [B, C, T, N, l]
+            X = X.reshape(B, C * T, N, l)  # [B, C*T, N, l]
+            X = X * W  # [B, C*T, N, l] * [B, 1, N, l] = [B, C*T, N, l]
+            X = X.view(B, C, T, N, l).permute(0, 2, 3, 1, 4)  # [B, T, N, C, l]
+            X = torch.sum(X, dim=-1, keepdim=False)  # [B, T, N, C]
+            W, pred = W.squeeze(1), X  # [B, N, l], [B, T, N, C]
         else:
             W = None
             pred = torch.sum(torch.cat(X_pred_up, dim=-1), dim=-1, keepdim=True)
         return W, pred
 
+    def _get_expanded_ES(self):
+        """
+        利用高斯核 kNN 加权平均，基于图结构嵌入将已知节点嵌入扩充到全部节点。
+        返回: full_ES (nn.Parameter), full_node_num (int)
+        """
+        full_node_num = self.gso_embedding.shape[0]
+        known_idx = torch.tensor(self.selected_training_nodes, device=self.ES.device)
+        unknown_idx = torch.tensor(self.selected_generalize_nodes, device=self.ES.device)
+
+        gso_known = self.gso_embedding[known_idx]  # [M, d_gso]
+        gso_unknown = self.gso_embedding[unknown_idx]  # [N-M, d_gso]
+
+        # 欧氏距离，取 k 近邻
+        dist = torch.cdist(gso_unknown, gso_known, p=2)  # [N-M, M]
+        k = min(5, known_idx.size(0))
+        topk_dist, topk_indices = torch.topk(dist, k=k, dim=1, largest=False)
+
+        # 高斯核权重，带宽自适应（取距离中位数）
+        sigma = torch.median(topk_dist, dim=1, keepdim=True).values.clamp(min=1e-3)
+        weights = torch.exp(-0.5 * (topk_dist / sigma) ** 2)
+        weights = weights / weights.sum(dim=1, keepdim=True)
+
+        # 加权平均已知节点的嵌入
+        known_ES = self.ES[topk_indices]  # [N-M, k, d]
+        unknown_emb = (known_ES * weights.unsqueeze(-1)).sum(dim=1)  # [N-M, d]
+
+        # 构造完整嵌入
+        full_ES = torch.empty(full_node_num, self.spatio_embedding_dim, device=self.ES.device, dtype=self.ES.dtype)
+        full_ES[known_idx] = self.ES
+        full_ES[unknown_idx] = unknown_emb
+
+        return nn.Parameter(full_ES, requires_grad=self.ES.requires_grad), full_node_num
+
     def forward(self, history_data, history_data_list, history_day_num, index,
                 future_data: torch.Tensor, batch_seen: int, epoch: int, train: bool):
+        if self.use_physics:
+            history_data = self.physics_feature_injector(history_data, self.nearest_idx)
+        need_restore = False
+        if self.is_node_generalization:
+            if self.training:
+                history_data = history_data[:, :, self.selected_training_nodes, :]
+                history_data_list = history_data_list[:, :, self.selected_training_nodes, :]
+            else:
+                # 推理时用全节点嵌入，临时补全 ES
+                orig_ES = self.ES
+                orig_node_num0 = self.node_num_list[0]
+                expanded_ES, expanded_node_num = self._get_expanded_ES()
+                self.ES = expanded_ES
+                self.node_num_list[0] = expanded_node_num
+                need_restore = True
+
         index = index + self.window
         E_S_list_avg, X_S_list, X_ST_list, cluster_ids_list, X_truncate_list, X_back_list, history_data_list_down_ST = \
             self.get_ST_downsampling(history_data, history_data_list)
@@ -654,4 +806,10 @@ class STIP(nn.Module):
                                                    history_day_num, E_S_list_avg, index)
         hids_up, X_pred_up = self.get_ST_upsampling(cluster_ids_list, hids, X_pred)
         W, pred = self.get_fusion(hids_up, X_pred_up)
+
+        # 恢复原始参数
+        if need_restore:
+            self.ES = orig_ES
+            self.node_num_list[0] = orig_node_num0
+
         return pred, X_pred_up

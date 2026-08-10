@@ -1,5 +1,6 @@
 import numpy as np
 import torch
+import math
 from basicts.metrics.mae import masked_mae
 from basicts.metrics.rmse import masked_rmse
 from basicts.metrics.mape import masked_mape
@@ -14,17 +15,26 @@ def kl_loss(embeddings):
 
 def masked_mae_multilayer(prediction: torch.Tensor, multilayer_prediction: list,
                           embeddings: torch.Tensor,
-                          target: torch.Tensor, null_val: float = np.nan) -> torch.Tensor:
+                          target: torch.Tensor, null_val: float = np.nan,
+                          weights_list=(1, 1, 0, 0)) -> torch.Tensor:
     loss = masked_mae(prediction, target, null_val)
-    weights_list = [1, 1, 1, 1]
-    fn_list = [masked_rmse, masked_rmse, masked_mae, masked_mae]
-    loss_multilayer_list = [weights_list[i] * fn_list[i](mp, target, null_val)
+    loss_multilayer_list = [weights_list[i] * masked_rmse(mp, target, null_val) + \
+                            (1 - weights_list[i]) * masked_mae(mp, target, null_val)
                             for i, mp in enumerate(multilayer_prediction)]
     if len(loss_multilayer_list) > 0:
         loss_multilayer = torch.stack(loss_multilayer_list).mean()
     else:
         loss_multilayer = 0
     return loss + 0.1 * loss_multilayer  # + 0.01 * kl_loss(embeddings)
+
+
+def get_masked_mae_multilayer_loss_func(weights_list=(1, 1, 0, 0)):
+    def func(prediction: torch.Tensor, multilayer_prediction: list,
+             embeddings: torch.Tensor,
+             target: torch.Tensor, null_val: float = np.nan) -> torch.Tensor:
+        return masked_mae_multilayer(prediction, multilayer_prediction, embeddings, target, null_val, weights_list)
+
+    return func
 
 
 def masked_huber_loss(prediction: torch.Tensor, target: torch.Tensor, null_val: float = np.nan,

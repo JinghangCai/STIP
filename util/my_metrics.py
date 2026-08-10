@@ -1,5 +1,7 @@
 import torch
 import numpy as np
+import functools
+import inspect
 
 
 def update_masked_mae(sum_abs, count, prediction, target, null_val=np.nan):
@@ -76,3 +78,44 @@ def get_stream_metrics_dict(update_func, compute_func):
 stream_masked_mae = get_stream_metrics_dict(update_masked_mae, compute_masked_mae)
 stream_masked_rmse = get_stream_metrics_dict(update_masked_rmse, compute_masked_rmse)
 stream_masked_mape = get_stream_metrics_dict(update_masked_mape, compute_masked_mape)
+
+
+def select(func, features=(0,), pred_name='prediction', targ_name='target'):
+    """
+    返回一个新函数，该函数会在调用 func 之前对 prediction 和 target 进行通道选择。
+    支持 prediction 和 target 参数在任意位置（包括关键字参数）。
+
+    Args:
+        func: 原函数，需包含名为 pred_name 和 targ_name 的参数。
+        features: 整数或整数元组，用于索引最后维度的通道。若为 None 则不切片。
+        pred_name: prediction 参数的名字，默认 'prediction'。
+        targ_name: target 参数的名字，默认 'target'。
+
+    Returns:
+        wrapper: 包装后的函数，签名与原函数完全一致。
+    """
+    sig = inspect.signature(func)  # 获取原函数签名
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        # 绑定所有参数
+        bound = sig.bind(*args, **kwargs)
+        bound.apply_defaults()
+
+        # 找到并修改 prediction 和 target
+        if pred_name in bound.arguments and features is not None:
+            bound.arguments[pred_name] = bound.arguments[pred_name][..., features]
+        if targ_name in bound.arguments and features is not None:
+            bound.arguments[targ_name] = bound.arguments[targ_name][..., features]
+
+        # 用修改后的参数调用原函数
+        return func(*bound.args, **bound.kwargs)
+
+    # 使新函数的签名显示与原函数一致（对 IDE 友好）
+    wrapper.__signature__ = sig
+    return wrapper
+
+
+select_stream_masked_mae = get_stream_metrics_dict(select(update_masked_mae), compute_masked_mae)
+select_stream_masked_rmse = get_stream_metrics_dict(select(update_masked_rmse), compute_masked_rmse)
+select_stream_masked_mape = get_stream_metrics_dict(select(update_masked_mape), compute_masked_mape)

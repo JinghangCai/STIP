@@ -17,7 +17,7 @@ from basicts.utils import get_regular_settings, load_dataset_desc
 
 # Import model architecture
 from my.model.STIP import STIP
-from my.util.my_loss_fn import masked_mae_multilayer
+from my.util.my_loss_fn import masked_mae_multilayer, get_masked_mae_multilayer_loss_func
 from my.util.my_serialization import my_load_adj
 from my.util.my_metrics import stream_masked_mae, stream_masked_mape, stream_masked_rmse
 
@@ -36,8 +36,9 @@ NULL_VAL = regular_settings['NULL_VAL']  # Null value in the data
 MODEL_ARCH = STIP
 adj_mx, _ = my_load_adj("datasets/" + DATA_NAME + "/adj_mx.pkl", "normlap")
 adj_mx = torch.Tensor(adj_mx[0])
+weights_list = (1, 1, 0, 0)
 MODEL_PARAM = {
-    "node_num_list": [883, 800],
+    "node_num_list": [883],
     "layer_num": 3,
     "depth": 2,
     "is_residual": True,
@@ -50,15 +51,15 @@ MODEL_PARAM = {
     "window": INPUT_LEN,
     "horizon": OUTPUT_LEN,
     "num_features": desc['num_features'],
-    "gso": adj_mx,
-    "is_align_gap": True,
+    # "gso": adj_mx,
+    # "is_align_gap": True,
 }
 NUM_EPOCHS = 300
 
 ############################## General Configuration ##############################
 CFG = EasyDict()
 # General settings
-CFG.DESCRIPTION = 'STIP 073101'
+CFG.DESCRIPTION = 'STIP 080902'
 CFG.CLUSTER_EPOCHES = 25
 CFG.GPU_NUM = 1  # Number of GPUs to use (0 for CPU mode)
 # Runner
@@ -122,7 +123,8 @@ CFG.TRAIN.CKPT_SAVE_DIR = os.path.join(
     MODEL_ARCH.__name__,
     '_'.join([DATA_NAME, str(CFG.TRAIN.NUM_EPOCHS), str(INPUT_LEN), str(OUTPUT_LEN)])
 )
-CFG.TRAIN.LOSS = [masked_mae, masked_mae_multilayer][1]
+CFG.TRAIN.LOSS_WEIGHTS = weights_list
+CFG.TRAIN.LOSS = get_masked_mae_multilayer_loss_func(weights_list)  # (1, 1, 0, 0)
 # Optimizer settings
 CFG.TRAIN.OPTIM = EasyDict()
 CFG.TRAIN.OPTIM.TYPE = 'Adam'

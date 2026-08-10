@@ -16,7 +16,7 @@ add_day_of_week = False  # Add day of the week as a feature
 steps_per_day = 288  # Number of time steps per day
 frequency = 1440 // steps_per_day
 domain = 'traffic flow'
-feature_description = [domain]#, 'time of day', 'day of week']
+feature_description = ['flow']#, 'occupancy', 'speed']
 regular_settings = {
     'INPUT_LEN': steps_per_day,
     'OUTPUT_LEN': 12,
