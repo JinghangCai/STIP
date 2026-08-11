@@ -637,12 +637,10 @@ class STIP(nn.Module):
             gso_embedding = self.gso_embedding
             if self.is_node_generalization and self.training:
                 gso_embedding = gso_embedding[self.selected_training_nodes, :]
-        if self.is_distance_constraint and self.is_spatial_embedding_cluster:
-            E_S_list_avg = [torch.cat([self.ES, gso_embedding], dim=-1)]
-        elif not self.is_distance_constraint and self.is_spatial_embedding_cluster:
+        if not self.is_distance_constraint and self.is_spatial_embedding_cluster:
             E_S_list_avg = [self.ES]
-        elif self.is_distance_constraint and not self.is_spatial_embedding_cluster:
-            E_S_list_avg = [gso_embedding]
+        else:
+            E_S_list_avg = [torch.cat([self.ES, gso_embedding], dim=-1)]
         X_S_list = [history_data]
         X_ST_list = [history_data]
         history_data_list_down_S = [history_data_list]
@@ -651,7 +649,10 @@ class STIP(nn.Module):
 
         for i in range(self.layer_num - 1):
             if i < len(self.node_num_list) - 1:
-                cluster_ids_i = self.clustering_list[i](E_S_list_avg[i], is_update=self.is_cluster_update)
+                cluster_ids_i = self.clustering_list[i](
+                    E_S_list_avg[i] if self.is_spatial_embedding_cluster \
+                        else E_S_list_avg[i][:, self.spatio_embedding_dim:],
+                    is_update=self.is_cluster_update and self.is_spatial_embedding_cluster)
                 cluster_ids_list.append(cluster_ids_i)
                 E_S_list_avg.append(cluster_mean_embeddings(E_S_list_avg[-1], cluster_ids_i, self.node_num_list[i + 1]))
                 X_S_list.append(cluster_mean_traffic_flow(X_ST_list[-1], cluster_ids_i, self.node_num_list[i + 1]))

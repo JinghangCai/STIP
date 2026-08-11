@@ -42,7 +42,7 @@ FORWARD_FEATURES = [0]
 TARGET_FEATURES = [0]
 weights_list = (1, 1, 0, 0)
 MODEL_PARAM = {
-    "node_num_list": [307],
+    "node_num_list": [307, 250],
     "layer_num": 4,
     "depth": 1,
     "is_residual": True,
@@ -57,10 +57,11 @@ MODEL_PARAM = {
     "forward_features": FORWARD_FEATURES,
     "target_features": TARGET_FEATURES,
     "num_features": desc['num_features'],
-    # "gso": adj_mx,
+    "gso": adj_mx,
     # "use_physics": True,
-    # "is_align_gap": True,
-    # 'is_distance_constraint': True,
+    "is_align_gap": True,
+    # "is_spatial_embedding_cluster": False,
+    'is_distance_constraint': True,
     # 'is_node_generalization': True,
     # 'selected_generalize_nodes': list(range(0, 307, 6))
 }
@@ -69,7 +70,7 @@ NUM_EPOCHS = 300
 ############################## General Configuration ##############################
 CFG = EasyDict()
 # General settings
-CFG.DESCRIPTION = 'STIP 080905'
+CFG.DESCRIPTION = 'STIP 081001'
 CFG.CLUSTER_EPOCHES = 20
 CFG.GPU_NUM = 1  # Number of GPUs to use (0 for CPU mode)
 # Runner

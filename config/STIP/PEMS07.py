@@ -38,7 +38,7 @@ adj_mx, _ = my_load_adj("datasets/" + DATA_NAME + "/adj_mx.pkl", "normlap")
 adj_mx = torch.Tensor(adj_mx[0])
 weights_list = (1, 1, 0, 0)
 MODEL_PARAM = {
-    "node_num_list": [883],
+    "node_num_list": [883, 800],
     "layer_num": 3,
     "depth": 2,
     "is_residual": True,
@@ -51,15 +51,17 @@ MODEL_PARAM = {
     "window": INPUT_LEN,
     "horizon": OUTPUT_LEN,
     "num_features": desc['num_features'],
-    # "gso": adj_mx,
-    # "is_align_gap": True,
+    "gso": adj_mx,
+    "is_spatial_embedding_cluster": False,
+    'is_distance_constraint': True,
+    "is_align_gap": True,
 }
 NUM_EPOCHS = 300
 
 ############################## General Configuration ##############################
 CFG = EasyDict()
 # General settings
-CFG.DESCRIPTION = 'STIP 080902'
+CFG.DESCRIPTION = 'STIP 081102'
 CFG.CLUSTER_EPOCHES = 25
 CFG.GPU_NUM = 1  # Number of GPUs to use (0 for CPU mode)
 # Runner
